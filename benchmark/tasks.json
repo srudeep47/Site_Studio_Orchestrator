@@ -1,0 +1,57 @@
+[
+  {
+    "task_id": "catalog",
+    "prompt": "Build a product catalog where users can create products with a required name and price, then filter products by category.",
+    "required_checks": [
+      "Create a valid product.",
+      "Read the product after an API restart.",
+      "Update the product.",
+      "Delete the product.",
+      "Reject invalid input without inserting a row."
+    ]
+  },
+  {
+    "task_id": "task-list",
+    "prompt": "Build a task list where users can create tasks with a required title and completion state, then filter by completion.",
+    "required_checks": [
+      "Create a valid task.",
+      "Read the task after an API restart.",
+      "Update the task.",
+      "Delete the task.",
+      "Reject invalid input without inserting a row."
+    ]
+  },
+  {
+    "task_id": "feedback-board",
+    "prompt": "Build a feedback board where users can create feedback with a required message and status, then filter by status.",
+    "required_checks": [
+      "Create valid feedback.",
+      "Read the feedback after an API restart.",
+      "Update the feedback status.",
+      "Delete the feedback.",
+      "Reject invalid input without inserting a row."
+    ]
+  },
+  {
+    "task_id": "reading-list",
+    "prompt": "Build a reading list where users can create entries with a required title and author, then filter by reading status.",
+    "required_checks": [
+      "Create a valid entry.",
+      "Read the entry after an API restart.",
+      "Update the entry.",
+      "Delete the entry.",
+      "Reject invalid input without inserting a row."
+    ]
+  },
+  {
+    "task_id": "expense-tracker",
+    "prompt": "Build an expense tracker where users can create expenses with a required amount and category, then filter by category.",
+    "required_checks": [
+      "Create a valid expense.",
+      "Read the expense after an API restart.",
+      "Update the expense.",
+      "Delete the expense.",
+      "Reject invalid input without inserting a row."
+    ]
+  }
+]

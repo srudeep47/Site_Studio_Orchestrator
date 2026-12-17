@@ -1,0 +1,274 @@
+from __future__ import annotations
+
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.types import Command
+
+from app.graph import build_graph
+from app.main import create_app
+from app.policy import (
+    unsupported_stack_requested,
+    validate_candidate_paths,
+    validate_dependency_manifest,
+)
+from app.schemas import (
+    ArchitectureContract,
+    CodeBundle,
+    QualityReview,
+    TestAgentOutput,
+)
+from app.store import RunStore
+from app.settings import Settings
+from app.verification import verify_candidate
+
+
+class FakeModel:
+    async def generate(self, role: str, instructions: str, context: str, schema: type[Any]) -> Any:
+        if schema.__name__ == "SupervisorOutput":
+            return schema(summary="A simple task tracker.", clarifying_questions=[])
+        if schema is ArchitectureContract:
+            return schema(
+                title="Task tracker",
+                summary="Track personal tasks and their completion state.",
+                audience="An individual user",
+                pages=["Tasks"],
+                entities=[
+                    {
+                        "name": "Task",
+                        "fields": [
+                            {"name": "title", "type": "string", "required": True},
+                            {"name": "completed", "type": "boolean", "required": True},
+                        ],
+                    }
+                ],
+                api_operations=[
+                    {"method": "GET", "path": "/tasks", "purpose": "List tasks"},
+                    {"method": "POST", "path": "/tasks", "purpose": "Create a task"},
+                ],
+                acceptance_checks=["A task remains after the API restarts."],
+            )
+        if schema is CodeBundle:
+            return schema(
+                summary="Initial task tracker files.",
+                files=[
+                    {
+                        "path": "frontend/package.json",
+                        "content": (
+                            '{"dependencies":{"react":"^19.0.0","react-dom":"^19.0.0"},'
+                            '"devDependencies":{"vite":"^6.0.0"}}'
+                        ),
+                    },
+                    {"path": "frontend/index.html", "content": "<div id='root'></div>"},
+                    {
+                        "path": "frontend/src/main.jsx",
+                        "content": "import React from 'react';",
+                    },
+                    {"path": "backend/requirements.txt", "content": "fastapi>=0.115\n"},
+                    {
+                        "path": "backend/app/main.py",
+                        "content": "from fastapi import FastAPI\napp = FastAPI()\n",
+                    },
+                    {
+                        "path": "backend/app/schemas.py",
+                        "content": "from pydantic import BaseModel\n",
+                    },
+                    {
+                        "path": "backend/migrations/README.md",
+                        "content": "Migration instructions.\n",
+                    },
+                    {"path": "backend/seed.py", "content": "def seed() -> None:\n    pass\n"},
+                    {
+                        "path": "backend/tests/test_api.py",
+                        "content": "def test_health() -> None:\n    assert True\n",
+                    },
+                ],
+            )
+        if schema is TestAgentOutput:
+            return schema(
+                manual_checks=[
+                    {
+                        "action": "Create a task from the task form.",
+                        "expected_result": "The task appears in the list.",
+                    }
+                ]
+            )
+        if schema is QualityReview:
+            return schema(summary="No blocking issues found.", findings=[])
+        raise AssertionError(f"Unexpected agent output schema: {schema.__name__}")
+
+
+async def no_progress(
+    run_id: str,
+    stage: str,
+    status: str,
+    message: str,
+    metadata: dict[str, str | int | bool] | None = None,
+) -> None:
+    return None
+
+
+class StackPolicyTests(unittest.TestCase):
+    def test_rejects_an_explicit_unsupported_framework(self) -> None:
+        self.assertTrue(unsupported_stack_requested("Build this with Next.js on the backend"))
+        self.assertTrue(unsupported_stack_requested("Use Django for the API"))
+
+    def test_allows_supported_stack_and_negative_comparison(self) -> None:
+        self.assertFalse(unsupported_stack_requested("Build a React and FastAPI expense tracker"))
+        self.assertFalse(unsupported_stack_requested("Use FastAPI, not Django"))
+
+    def test_rejects_traversal_and_unapproved_dependencies(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_candidate_paths(["backend/../../outside.py"])
+        with self.assertRaises(ValueError):
+            validate_dependency_manifest(
+                "backend/requirements.txt",
+                "fastapi\nrequests\n",
+            )
+
+    def test_verifier_does_not_claim_runtime_success(self) -> None:
+        result = verify_candidate([], ["Record persists after restart"])
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["runtime_build"], "not_run")
+        self.assertEqual(result["database_persistence"], "not_run")
+
+
+class RunStoreTests(unittest.TestCase):
+    def test_idempotency_reuses_run_and_rejects_body_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = RunStore(Path(directory) / "runs.sqlite3")
+            request = {"prompt": "Make a task tracker"}
+            run_id, replay = store.create_run(
+                "run-a", "project-a", "rev-1", request, {"prompt": request["prompt"]}, "key-12345678"
+            )
+            replay_id, was_replay = store.create_run(
+                "run-b", "project-a", "rev-1", request, {"prompt": request["prompt"]}, "key-12345678"
+            )
+            self.assertEqual(run_id, replay_id)
+            self.assertFalse(replay)
+            self.assertTrue(was_replay)
+            with self.assertRaises(ValueError):
+                store.create_run(
+                    "run-c",
+                    "project-a",
+                    "rev-1",
+                    {"prompt": "Different request"},
+                    {"prompt": "Different request"},
+                    "key-12345678",
+                )
+
+
+class GraphApprovalTests(unittest.IsolatedAsyncioTestCase):
+    async def test_human_gates_resume_and_candidate_never_unlocks_export(self) -> None:
+        graph = build_graph(FakeModel(), no_progress, 2, MemorySaver())
+        initial = {
+            "run_id": "test-run",
+            "project_id": "project-test",
+            "base_revision": "rev-1",
+            "prompt": "Build a personal task tracker with create and list actions.",
+            "stack": "react-fastapi-postgres",
+            "repair_count": 0,
+            "plan_approved": False,
+            "review_approved": False,
+            "export_eligible": False,
+        }
+        config = {"configurable": {"thread_id": "test-run"}}
+
+        plan_pause = await graph.ainvoke(initial, config=config)
+        self.assertIn("__interrupt__", plan_pause)
+        self.assertEqual(plan_pause["status"], "awaiting_plan")
+
+        candidate_pause = await graph.ainvoke(
+            Command(resume={"approved": True}),
+            config=config,
+        )
+        self.assertIn("__interrupt__", candidate_pause)
+        self.assertEqual(candidate_pause["status"], "awaiting_review")
+        self.assertTrue(candidate_pause["verification"]["passed"])
+        self.assertEqual(candidate_pause["verification"]["profile"], "static_only")
+
+        completed = await graph.ainvoke(
+            Command(resume={"approved": True}),
+            config=config,
+        )
+        self.assertEqual(completed["status"], "approved")
+        self.assertFalse(completed["export_eligible"])
+
+
+class ApiWorkflowTests(unittest.TestCase):
+    def test_api_runs_from_plan_to_human_approved_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            application = create_app(Settings(state_dir=Path(directory)), FakeModel())
+            with TestClient(application) as client:
+                unsupported = client.post(
+                    "/v1/runs",
+                    headers={"Idempotency-Key": "unsupported-123"},
+                    json={
+                        "project_id": "project-api",
+                        "base_revision": "rev-1",
+                        "prompt": "Build a Next.js task tracker for me.",
+                    },
+                )
+                self.assertEqual(unsupported.status_code, 422)
+                self.assertIn("React frontend", unsupported.json()["detail"])
+
+                created = client.post(
+                    "/v1/runs",
+                    headers={"Idempotency-Key": "supported-123"},
+                    json={
+                        "project_id": "project-api",
+                        "base_revision": "rev-1",
+                        "prompt": "Build a simple task tracker with create and list actions.",
+                    },
+                )
+                self.assertEqual(created.status_code, 202)
+                run_id = created.json()["run_id"]
+
+                def wait_for_status(expected: str) -> dict[str, Any]:
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        result = client.get(f"/v1/runs/{run_id}").json()
+                        if result["status"] == expected:
+                            return result
+                        if result["status"] in {"failed", "rejected"}:
+                            self.fail(f"Run stopped before {expected}: {result}")
+                        time.sleep(0.05)
+                    self.fail(f"Run did not reach {expected}")
+
+                wait_for_status("awaiting_plan")
+                approved_plan = client.post(
+                    f"/v1/runs/{run_id}/plan-approval",
+                    json={"approved": True},
+                )
+                self.assertEqual(approved_plan.status_code, 200)
+                candidate = wait_for_status("awaiting_review")
+                self.assertEqual(candidate["state"]["verification"]["profile"], "static_only")
+
+                reviewed = client.post(
+                    f"/v1/runs/{run_id}/review",
+                    json={"approved": True},
+                )
+                self.assertEqual(reviewed.status_code, 200)
+                completed = wait_for_status("approved")
+                self.assertFalse(completed["state"]["export_eligible"])
+
+                replay = client.post(
+                    "/v1/runs",
+                    headers={"Idempotency-Key": "supported-123"},
+                    json={
+                        "project_id": "project-api",
+                        "base_revision": "rev-1",
+                        "prompt": "Build a simple task tracker with create and list actions.",
+                    },
+                )
+                self.assertEqual(replay.json()["run_id"], run_id)
+                self.assertTrue(replay.json()["idempotent_replay"])
+
+
+if __name__ == "__main__":
+    unittest.main()

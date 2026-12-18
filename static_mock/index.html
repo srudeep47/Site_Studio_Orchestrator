@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101116">
+  <title>Studio — Live Agent Run</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #101116;
+      color: #edeef2;
+      font-synthesis: none;
+      text-rendering: optimizeLegibility;
+      --panel: #17191f;
+      --panel-raised: #1d2027;
+      --line: #2a2d36;
+      --muted: #9296a3;
+      --green: #83e3b2;
+      --purple: #b6a2ff;
+      --amber: #f0c77e;
+      --red: #f28a92;
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-width: 320px; background: #101116; }
+    button, textarea { font: inherit; }
+    button { color: inherit; cursor: pointer; }
+    button:focus-visible, textarea:focus-visible { outline: 2px solid var(--purple); outline-offset: 2px; }
+    .app-shell { max-width: 1600px; margin: 0 auto; padding: 0 30px 34px; }
+    .topbar { height: 72px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
+    .brand { display: flex; align-items: center; gap: 11px; font-size: 15px; font-weight: 680; letter-spacing: -.3px; }
+    .brand-mark { width: 29px; height: 29px; border-radius: 9px; display: grid; place-items: center; color: #14131c; background: linear-gradient(145deg, #d0c0ff, #8b74e9); font-size: 17px; font-weight: 800; }
+    .project-path { margin-left: 12px; color: var(--muted); font-size: 12px; font-weight: 450; }
+    .top-actions { display: flex; align-items: center; gap: 15px; }
+    .mock-label { display: inline-flex; align-items: center; gap: 7px; padding: 6px 10px; border: 1px solid #474036; border-radius: 20px; color: var(--amber); background: #211e19; font-size: 11px; font-weight: 650; letter-spacing: .35px; text-transform: uppercase; }
+    .mock-label::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
+    .avatar { width: 29px; height: 29px; border-radius: 50%; display: grid; place-items: center; color: #d3c7ff; background: #302b46; font-size: 11px; font-weight: 700; }
+
+    .page-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; padding: 26px 0 20px; }
+    .eyebrow { margin: 0 0 7px; color: var(--muted); font-size: 11px; letter-spacing: 1.15px; text-transform: uppercase; }
+    h1 { margin: 0; font-size: 24px; font-weight: 620; letter-spacing: -.7px; }
+    .run-state { display: flex; align-items: center; gap: 8px; padding-bottom: 3px; color: var(--muted); font-size: 12px; }
+    .state-dot { width: 7px; height: 7px; border-radius: 50%; background: #676b76; }
+    .state-dot.running { background: var(--green); box-shadow: 0 0 12px #83e3b277; animation: pulse 1.4s infinite; }
+    .state-dot.waiting { background: var(--amber); }
+    .state-dot.done { background: var(--green); }
+    .state-dot.error { background: var(--red); }
+    @keyframes pulse { 50% { opacity: .4; } }
+
+    .request-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: end; padding: 15px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+    .request-copy { min-width: 0; }
+    .request-copy label { display: block; margin: 0 0 8px; color: #c5c6ce; font-size: 11px; font-weight: 600; }
+    textarea { display: block; width: 100%; min-height: 42px; max-height: 90px; resize: vertical; border: 0; outline: 0; color: #e8e8ed; background: transparent; font-size: 13px; line-height: 1.5; }
+    textarea::placeholder { color: #737782; }
+    .primary-button, .secondary-button, .quiet-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; border-radius: 8px; font-size: 12px; font-weight: 650; transition: background .15s, border-color .15s, transform .15s; }
+    .primary-button { padding: 0 15px; border: 1px solid #aa96ff; color: #171324; background: #b5a2ff; }
+    .primary-button:hover:not(:disabled) { background: #c6b8ff; transform: translateY(-1px); }
+    .primary-button:disabled { opacity: .55; cursor: not-allowed; }
+    .secondary-button { padding: 0 12px; border: 1px solid #3b3e48; background: #24262e; }
+    .secondary-button:hover { border-color: #676b77; background: #2c2f38; }
+    .quiet-button { min-height: 30px; padding: 0 9px; border: 1px solid transparent; color: #b9bbc4; background: transparent; }
+    .quiet-button:hover { background: #292b34; }
+    .helper-note { margin: 9px 2px 0; color: #777b87; font-size: 10px; }
+    .request-actions { display: grid; justify-items: end; gap: 8px; }
+    .request-action-row { display: flex; gap: 8px; }
+    .cancel-button { min-height: 36px; padding: 0 12px; border: 1px solid #574145; border-radius: 8px; color: #eaa4aa; background: #302326; font-size: 12px; font-weight: 650; }
+    .cancel-button:disabled { opacity: .45; cursor: not-allowed; }
+    .api-key-details { color: #999daa; font-size: 10px; }
+    .api-key-details summary { cursor: pointer; }
+    .api-key-details input { width: 190px; margin-top: 6px; padding: 7px 8px; border: 1px solid #3b3e48; border-radius: 6px; color: #e8e8ed; background: #13151a; font-size: 10px; }
+    .connection-state { margin-left: 5px; }
+    .connection-state.connected { color: var(--green); }
+    .connection-state.disconnected { color: var(--red); }
+
+    .agent-section { margin-top: 21px; }
+    .section-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .section-heading h2 { margin: 0; font-size: 12px; font-weight: 650; }
+    .section-meta { color: var(--muted); font-size: 10px; }
+    .agent-flow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 9px; }
+    .agent-card { position: relative; min-height: 91px; padding: 12px 11px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); transition: border-color .2s, background .2s; }
+    .agent-card:not(:last-child)::after { content: "›"; position: absolute; z-index: 1; top: 31px; right: -9px; width: 10px; color: #686c78; background: #101116; text-align: center; font-size: 15px; }
+    .agent-card.active { border-color: #9580e8; background: #211e2c; }
+    .agent-card.complete { border-color: #365447; }
+    .agent-card.waiting { border-color: #65573c; background: #211f1a; }
+    .agent-top { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
+    .agent-identity { display: flex; min-width: 0; align-items: center; gap: 7px; }
+    .agent-icon { width: 23px; height: 23px; flex: 0 0 23px; border-radius: 7px; display: grid; place-items: center; color: #c8baff; background: #302b43; font-size: 11px; font-weight: 700; }
+    .agent-name { overflow: hidden; color: #e3e3e9; font-size: 11px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+    .agent-status { color: #8c909b; font-size: 9px; }
+    .agent-card.active .agent-status { color: var(--purple); }
+    .agent-card.complete .agent-status { color: var(--green); }
+    .agent-card.waiting .agent-status { color: var(--amber); }
+    .agent-description { margin: 9px 0 0 30px; color: #858994; font-size: 10px; line-height: 1.4; }
+    .current-action { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 10px 2px 0; color: #b7b9c3; font-size: 10px; line-height: 1.5; }
+    .current-action strong { color: #ded9f0; font-weight: 650; }
+    .progress-disclaimer { color: #777b87; }
+
+    .workspace { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; margin-top: 17px; align-items: start; }
+    .preview-panel, .activity-panel, .gate-card { overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--panel); }
+    .panel-heading { display: flex; min-height: 48px; align-items: center; justify-content: space-between; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line); }
+    .panel-title { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 650; }
+    .live-badge { display: inline-flex; align-items: center; gap: 5px; color: var(--green); font-size: 9px; font-weight: 650; letter-spacing: .55px; text-transform: uppercase; }
+    .live-badge::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--green); }
+    .tabs { display: flex; align-self: stretch; gap: 16px; }
+    .tab-button { position: relative; padding: 0 2px; border: 0; color: #858994; background: transparent; font-size: 11px; }
+    .tab-button.selected { color: #e7e4f2; }
+    .tab-button.selected::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; content: ""; background: var(--purple); }
+    .preview-toolbar { display: flex; height: 38px; align-items: center; justify-content: space-between; padding: 0 12px; border-bottom: 1px solid var(--line); color: #9296a2; font-size: 10px; }
+    .browser-address { display: flex; width: min(390px, 70%); height: 24px; align-items: center; gap: 7px; padding: 0 9px; border: 1px solid #30333c; border-radius: 5px; color: #8d919d; background: #13151a; }
+    .browser-lock { color: #6ea68b; font-size: 9px; }
+    .plan-view { height: 460px; overflow: auto; padding: 15px; background: #13141a; }
+    .plan-empty { display: grid; height: 100%; place-items: center; color: #858994; text-align: center; }
+    .plan-empty div { max-width: 310px; padding: 20px; font-size: 11px; line-height: 1.55; }
+    .plan-empty strong { display: block; margin-bottom: 6px; color: #d5d5dc; font-size: 12px; }
+    .plan-content { display: grid; gap: 12px; }
+    .output-card { padding: 13px; border: 1px solid #2f323c; border-radius: 8px; background: #191b22; }
+    .output-card h3 { margin: 0 0 8px; color: #d8d5e5; font-size: 11px; font-weight: 650; }
+    .output-card p { margin: 0; color: #a9abb5; font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
+    .plan-title { margin: 0 0 6px; color: #ece9f6; font-size: 15px; font-weight: 650; }
+    .plan-subtitle { margin: 0; color: #a9abb5; font-size: 11px; line-height: 1.55; }
+    .plan-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .output-list { display: grid; gap: 6px; margin: 0; padding-left: 17px; color: #a9abb5; font-size: 10px; line-height: 1.5; }
+    .check-list { display: grid; gap: 8px; }
+    .check-row { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 7px; color: #b5b7c0; font-size: 10px; line-height: 1.45; }
+    .check-row.pass::before { color: var(--green); content: "✓"; }
+    .check-row.fail::before { color: var(--red); content: "×"; }
+    .file-browser { display: grid; grid-template-columns: minmax(145px, 220px) minmax(0, 1fr); height: 460px; overflow: hidden; background: #13141a; }
+    .file-list { overflow: auto; padding: 7px; border-right: 1px solid var(--line); }
+    .file-list-empty { padding: 10px 7px; color: #858994; font-size: 10px; line-height: 1.5; }
+    .file-button { display: block; width: 100%; overflow: hidden; padding: 8px 7px; border: 0; border-radius: 5px; color: #aeb0bb; background: transparent; font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+    .file-button:hover, .file-button.selected { color: #dfd7ff; background: #292536; }
+    .file-content { min-width: 0; overflow: auto; margin: 0; padding: 14px; color: #d2cdef; font: 10px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 4; white-space: pre; }
+    .preview-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; padding: 0 13px; border-top: 1px solid var(--line); color: #858994; font-size: 10px; }
+    .file-indicator { display: flex; align-items: center; gap: 6px; }
+    .file-indicator span:first-child { color: #b6a2ff; }
+
+    .right-column { display: grid; gap: 13px; }
+    .activity-panel { min-height: 278px; }
+    .activity-list { display: grid; max-height: 263px; overflow-y: auto; padding: 3px 14px 10px; }
+    .activity-item { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 8px; padding: 10px 0; border-bottom: 1px solid #252730; }
+    .activity-item:last-child { border-bottom: 0; }
+    .activity-marker { position: relative; display: flex; justify-content: center; }
+    .activity-marker::before { width: 6px; height: 6px; margin-top: 5px; border: 1px solid #8976d3; border-radius: 50%; content: ""; background: #41395d; }
+    .activity-item:not(:last-child) .activity-marker::after { position: absolute; top: 14px; bottom: -10px; width: 1px; content: ""; background: #35313f; }
+    .activity-message { margin: 0; color: #d0d1d8; font-size: 10px; line-height: 1.45; }
+    .activity-time { display: block; margin-top: 4px; color: #777b86; font-size: 9px; }
+    .empty-activity { padding: 22px 4px; color: #858994; font-size: 11px; line-height: 1.5; text-align: center; }
+
+    .gate-card { display: none; padding: 13px; border-color: #544a36; background: #1c1b18; }
+    .gate-card.visible { display: block; }
+    .gate-label { margin: 0 0 7px; color: var(--amber); font-size: 9px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
+    .gate-card h3 { margin: 0; font-size: 12px; font-weight: 650; }
+    .gate-card p { margin: 7px 0 12px; color: #a4a19a; font-size: 10px; line-height: 1.5; }
+    .gate-actions { display: flex; gap: 7px; }
+    .gate-actions button { min-height: 31px; flex: 1; }
+    .approve-button { border: 1px solid #448266; border-radius: 7px; color: #a2edc5; background: #20342b; font-size: 10px; font-weight: 650; }
+    .approve-button:hover { background: #294636; }
+    .reject-button { border: 1px solid #574145; border-radius: 7px; color: #eaa4aa; background: #302326; font-size: 10px; font-weight: 650; }
+    .reject-button:hover { background: #402b30; }
+    .notice { padding: 12px 13px; border: 1px solid #34313e; border-radius: 10px; color: #a7a5b1; background: #1a1920; font-size: 10px; line-height: 1.55; }
+    .notice strong { color: #d6caff; font-weight: 650; }
+
+    @media (max-width: 1050px) {
+      .app-shell { padding-right: 20px; padding-left: 20px; }
+      .workspace { grid-template-columns: minmax(0, 1fr) 270px; }
+      .agent-flow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .agent-card:nth-child(3)::after { display: none; }
+    }
+    @media (max-width: 760px) {
+      .app-shell { padding-right: 14px; padding-left: 14px; }
+      .topbar { height: 60px; }
+      .project-path { display: none; }
+      .page-heading { align-items: flex-start; flex-direction: column; gap: 10px; }
+      .request-bar { grid-template-columns: 1fr; }
+      .request-bar .primary-button { justify-self: end; }
+      .agent-flow { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .agent-card:nth-child(3)::after { display: block; }
+      .agent-card:nth-child(even)::after { display: none; }
+      .workspace { grid-template-columns: 1fr; }
+      .right-column { grid-row: 1; }
+      .activity-panel { min-height: 0; }
+      .activity-list { max-height: 175px; }
+      .plan-view, .file-browser { height: 390px; }
+    }
+    @media (max-width: 420px) {
+      .agent-flow { gap: 7px; }
+      .agent-card { padding: 10px 8px; }
+      .agent-icon { width: 20px; height: 20px; flex-basis: 20px; }
+      .agent-description { margin-left: 27px; font-size: 9px; }
+      .mock-label { font-size: 9px; }
+      h1 { font-size: 21px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">S</span>
+        <span>studio</span>
+        <span class="project-path">/ projects / agent-test-ui / runs</span>
+      </div>
+      <div class="top-actions">
+        <span class="mock-label">Live API UI</span>
+        <span class="avatar" aria-label="User">JD</span>
+      </div>
+    </header>
+
+    <section class="page-heading" aria-labelledby="page-title">
+      <div>
+        <p class="eyebrow">Project · live agent run</p>
+        <h1 id="page-title">Agent run</h1>
+      </div>
+      <div class="run-state" aria-live="polite">
+        <span id="state-dot" class="state-dot"></span>
+        <span id="run-status">Ready to run</span>
+        <span aria-hidden="true">·</span>
+        <span id="run-clock">No active run</span>
+      </div>
+    </section>
+
+    <form id="request-form" class="request-bar">
+      <div class="request-copy">
+        <label for="request-prompt">What should the agents build?</label>
+        <textarea id="request-prompt" rows="1" minlength="10" maxlength="12000" required>Build a simple task tracker with a clean dashboard, task filters, and the ability to add and complete tasks.</textarea>
+      </div>
+      <div class="request-actions">
+        <div class="request-action-row">
+          <button id="cancel-button" class="cancel-button" type="button" disabled>Cancel run</button>
+          <button id="run-button" class="primary-button" type="submit"><span aria-hidden="true">▶</span> Run agents</button>
+        </div>
+        <details class="api-key-details">
+          <summary>API key (optional)</summary>
+          <input id="api-key" type="password" autocomplete="off" aria-label="API key" placeholder="X-API-Key">
+        </details>
+      </div>
+    </form>
+    <p class="helper-note">Submits this prompt to the configured model through the local orchestrator. <span id="api-connection" class="connection-state">Checking API…</span></p>
+
+    <section class="agent-section" aria-labelledby="agents-title">
+      <div class="section-heading">
+        <h2 id="agents-title">Agent team</h2>
+        <span class="section-meta" id="agent-summary">6 roles · sequential handoff</span>
+      </div>
+      <div class="agent-flow" id="agent-flow">
+        <article class="agent-card" data-agent="supervisor">
+          <div class="agent-top"><div class="agent-identity"><span class="agent-icon">S</span><span class="agent-name">Supervisor</span></div><span class="agent-status">Queued</span></div>
+          <p class="agent-description">Scopes the request</p>
+        </article>
+        <article class="agent-card" data-agent="architecture">
+          <div class="agent-top"><div class="agent-identity"><span class="agent-icon">A</span><span class="agent-name">Architecture</span></div><span class="agent-status">Queued</span></div>
+          <p class="agent-description">Plans UI, API &amp; data</p>
+        </article>
+        <article class="agent-card" data-agent="code_generation">
+          <div class="agent-top"><div class="agent-identity"><span class="agent-icon">C</span><span class="agent-name">Code generation</span></div><span class="agent-status">Queued</span></div>
+          <p class="agent-description">Builds project files</p>
+        </article>
+        <article class="agent-card" data-agent="testing">
+          <div class="agent-top"><div class="agent-identity"><span class="agent-icon">T</span><span class="agent-name">Testing</span></div><span class="agent-status">Queued</span></div>
+          <p class="agent-description">Checks candidate safely</p>
+        </article>
+        <article class="agent-card" data-agent="debugging">
+          <div class="agent-top"><div class="agent-identity"><span class="agent-icon">D</span><span class="agent-name">Debugging</span></div><span class="agent-status">Queued</span></div>
+          <p class="agent-description">Repairs failed checks</p>
+        </article>
+        <article class="agent-card" data-agent="code_quality">
+          <div class="agent-top"><div class="agent-identity"><span class="agent-icon">Q</span><span class="agent-name">Code quality</span></div><span class="agent-status">Queued</span></div>
+          <p class="agent-description">Reviews the changes</p>
+        </article>
+      </div>
+      <div class="current-action" aria-live="polite">
+        <span><strong>Current action:</strong> <span id="current-action">Waiting for a run to start.</span></span>
+        <span class="progress-disclaimer">Task progress only; private model reasoning is not displayed.</span>
+      </div>
+    </section>
+
+    <section class="workspace" aria-label="Run workspace">
+      <section class="preview-panel" aria-label="Agent output">
+        <div class="panel-heading">
+          <div class="panel-title">◫ <span>Agent output</span></div>
+          <div class="tabs" role="tablist" aria-label="Agent output">
+            <button type="button" class="tab-button selected" id="plan-tab" role="tab" aria-controls="plan-view" aria-selected="true">Plan &amp; checks</button>
+            <button type="button" class="tab-button" id="files-tab" role="tab" aria-controls="files-view" aria-selected="false">Generated files</button>
+          </div>
+        </div>
+        <div id="plan-view" class="plan-view" role="tabpanel" aria-labelledby="plan-tab">
+          <div class="plan-empty" id="plan-empty"><div><strong>Real agent outputs will appear here</strong>Run a prompt to inspect the model's architecture plan, static verification checks, and quality findings.</div></div>
+          <div id="plan-content" class="plan-content" hidden></div>
+        </div>
+        <div id="files-view" class="file-browser" role="tabpanel" aria-labelledby="files-tab" hidden>
+          <div id="file-list" class="file-list">
+            <div class="file-list-empty">Generated files will be listed here.</div>
+          </div>
+          <pre id="file-content" class="file-content">Generated source will appear here as text. It will not be executed.</pre>
+        </div>
+        <div class="preview-footer">
+          <span class="file-indicator"><span>◇</span><span id="file-count">No generated files yet</span></span>
+          <span id="preview-note">Generated source is not executed</span>
+        </div>
+      </section>
+
+      <aside class="right-column" aria-label="Run details">
+        <section class="activity-panel">
+          <div class="panel-heading">
+            <div class="panel-title">Live activity</div>
+            <span class="section-meta" id="event-count">0 events</span>
+          </div>
+          <div class="activity-list" id="activity-list" aria-live="polite">
+            <p class="empty-activity" id="empty-activity">Real progress events from the orchestrator will appear here.</p>
+          </div>
+        </section>
+
+        <section class="gate-card" id="plan-gate" aria-labelledby="plan-gate-title">
+          <p class="gate-label">Human approval · 1 of 2</p>
+          <h3 id="plan-gate-title">Review the model's plan</h3>
+          <p>The agents are paused. Inspect the plan in the Plan &amp; checks tab before continuing.</p>
+          <div class="gate-actions">
+            <button type="button" class="approve-button" data-approval="plan">Approve plan</button>
+            <button type="button" class="reject-button" data-reject="plan">Reject</button>
+          </div>
+        </section>
+
+        <section class="gate-card" id="review-gate" aria-labelledby="review-gate-title">
+          <p class="gate-label">Human approval · 2 of 2</p>
+          <h3 id="review-gate-title">Review generated candidate</h3>
+          <p id="candidate-summary">Inspect generated files and static checks before approving or rejecting the candidate.</p>
+          <div class="gate-actions">
+            <button type="button" class="approve-button" data-approval="candidate">Approve candidate</button>
+            <button type="button" class="reject-button" data-reject="candidate">Reject</button>
+          </div>
+        </section>
+
+        <div class="notice"><strong>Safe output view.</strong> Generated file contents are displayed as text only. This orchestrator does not build or execute model output; live website preview requires a separate isolated runner.</div>
+      </aside>
+    </section>
+  </main>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 # Site Studio Agent Orchestrator
 
 A standalone FastAPI orchestration service for the Site Studio capstone. It coordinates six
-specialized LangGraph agents and uses the Colab-hosted Ollama model through its HTTP API. The
+specialized LangGraph agents and uses the locally hosted Ollama model through its HTTP API. The
 supported generated-app target is fixed to **React + FastAPI + PostgreSQL** (the stack selected
 from the problem-statement/stack clarification). Requests that explicitly ask for another framework
 are rejected before a model call.
@@ -12,14 +12,19 @@ application, export UI, or isolated build service.
 ## What is implemented
 
 - Supervisor, architecture, code-generation, testing, debugging, and code-quality nodes.
+- All six agent instruction templates use the CO-STAR structure: Context, Objective, Style, Tone,
+  Audience, and Response.
 - Human approval pauses before generation and before accepting a candidate, using persistent
   LangGraph SQLite checkpoints.
 - Typed Pydantic contracts for plans, generated patches, manual checks, and quality findings.
-- Maximum two repair cycles; cancellation, restart recovery, and event sequence numbers.
-- Per-model-call timeout/token limits, bounded concurrency, and a configurable whole-run deadline.
+- One repair cycle by default (maximum two); cancellation, restart recovery, and event sequence numbers.
+- Per-model-call timeout, bounded concurrency, and a configurable whole-run deadline. No output-token
+  limit is sent to Ollama.
 - Idempotent `POST /v1/runs` requests. Reusing a key with a different body returns HTTP 409.
 - Explicit supported-stack gate, patch-path validation, dependency allowlists, and bounded patch sizes.
 - SQLite persistence for run state, idempotency records, and sanitized progress events.
+- Live progress heartbeats keep the UI current during long model calls. The UI shows task status and
+  actions, not private model reasoning or raw generated tokens.
 - A fixed five-task baseline dataset in `benchmark/tasks.json`.
 
 ## Safety and verification boundary
@@ -42,12 +47,16 @@ integration, and a production deployment are separate integration tasks.
 
 ## Model setup
 
-1. Copy `.env.example` to `.env`.
-2. Set `OLLAMA_BASE_URL` to the base URL for the active Ollama server in Colab/ngrok. Do not put
-   credentials in source control; use `OLLAMA_API_KEY` if the tunnel requires a bearer token.
-3. Confirm the configured model tag exists on that server and set `OLLAMA_MODEL` accordingly.
-4. Keep the Colab runtime and tunnel alive while runs are in progress. This adapter calls Ollama's
-   `/api/chat` endpoint and requests schema-constrained JSON. No model URL or token is hard-coded.
+1. Install and start Ollama locally, then confirm `qwen3.5:9b` is available.
+2. The defaults are `OLLAMA_BASE_URL=http://localhost:11434` and `OLLAMA_MODEL=qwen3.5:9b`.
+   Override them in `.env` only if your local Ollama server uses a different address or model.
+3. This adapter calls Ollama's `/api/chat` endpoint and requests schema-constrained JSON. It does
+   not set `num_predict`, so generation is not capped by an application token limit.
+4. `OLLAMA_THINK=false` (the default) asks supported Ollama models to skip extended reasoning for
+    faster structured responses. Set it to `true` in `.env` if you prefer the model's default
+    reasoning behavior. Restart the API after changing `.env`.
+
+The adapter retries transient HTTP 502/503/504 responses twice.
 
 The API binds to `127.0.0.1` by default. In `APP_ENV=production`, `API_KEY` is required. Do not
 expose this prototype publicly without adding project-scoped authorization and TLS.
@@ -59,13 +68,17 @@ From this directory, in PowerShell:
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env
-# Edit .env and set OLLAMA_BASE_URL / OLLAMA_MODEL.
+# Optional: copy .env.example to .env to override the local Ollama defaults.
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open `http://127.0.0.1:8000/docs` for the typed API contract. State and checkpoints are stored in
 `state/` and are excluded from source control.
+
+Open `http://127.0.0.1:8000/mock/` for the agent test UI. Enter a prompt to submit a real run,
+watch progress, approve or reject the plan and candidate, and inspect generated file contents.
+The UI displays generated source as text; it does not execute or preview generated applications.
+If `API_KEY` is configured, enter it in the UI's API key field.
 
 Run the focused tests:
 
@@ -85,7 +98,8 @@ Run the focused tests:
 6. `POST /v1/runs/{run_id}/cancel` requests cancellation.
 
 All endpoints accept `X-API-Key` when `API_KEY` is configured. Event payloads contain stage/status
-and bounded metadata, not prompt or source text.
+and bounded metadata, not prompt or source text. Progress events report orchestration actions; they
+do not expose the model's private reasoning.
 
 ## Graph and capstone mapping
 

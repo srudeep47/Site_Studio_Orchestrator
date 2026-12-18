@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any, Awaitable, Callable, TypedDict
+from typing import Any, Awaitable, Callable, TypedDict, TypeVar
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
@@ -20,6 +21,8 @@ from app.verification import verify_candidate
 ProgressCallback = Callable[
     [str, str, str, dict[str, str | int | bool] | None], Awaitable[None]
 ]
+_PROGRESS_INTERVAL_SECONDS = 10
+_OutputT = TypeVar("_OutputT", bound=BaseModel)
 
 
 class AgentState(TypedDict, total=False):
@@ -60,6 +63,34 @@ async def _emit(
     await callback(state["run_id"], stage, status, message, metadata)
 
 
+async def _generate_with_progress(
+    model: Any,
+    callback: ProgressCallback,
+    state: AgentState,
+    stage: str,
+    status: str,
+    message: str,
+    role: str,
+    instructions: str,
+    context: str,
+    schema: type[_OutputT],
+) -> _OutputT:
+    async def report_progress() -> None:
+        while True:
+            await asyncio.sleep(_PROGRESS_INTERVAL_SECONDS)
+            await _emit(callback, state, stage, status, message)
+
+    heartbeat = asyncio.create_task(report_progress())
+    try:
+        return await model.generate(role, instructions, context, schema)
+    finally:
+        heartbeat.cancel()
+        try:
+            await heartbeat
+        except asyncio.CancelledError:
+            pass
+
+
 def _json_context(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True, separators=(",", ":"), default=str)
 
@@ -88,7 +119,13 @@ def _validate_bundle(bundle: CodeBundle) -> list[dict[str, str]]:
 def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkpointer: Any) -> Any:
     async def supervisor(state: AgentState) -> dict[str, Any]:
         await _emit(progress, state, "supervisor", "planning", "Supervisor is reviewing the request.")
-        result = await model.generate(
+        result = await _generate_with_progress(
+            model,
+            progress,
+            state,
+            "supervisor",
+            "planning",
+            "Supervisor is still reviewing the request.",
             "supervisor",
             prompts.SUPERVISOR,
             state["prompt"],
@@ -102,7 +139,13 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
 
     async def architect(state: AgentState) -> dict[str, Any]:
         await _emit(progress, state, "architecture", "planning", "Architecture contract is being prepared.")
-        plan = await model.generate(
+        plan = await _generate_with_progress(
+            model,
+            progress,
+            state,
+            "architecture",
+            "planning",
+            "Architecture agent is still preparing the contract.",
             "architecture",
             prompts.ARCHITECT,
             _json_context(
@@ -150,7 +193,13 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
 
     async def generator(state: AgentState) -> dict[str, Any]:
         await _emit(progress, state, "code_generation", "generating", "Code-generation agent is preparing bounded file patches.")
-        bundle = await model.generate(
+        bundle = await _generate_with_progress(
+            model,
+            progress,
+            state,
+            "code_generation",
+            "generating",
+            "Code-generation agent is still preparing bounded file patches.",
             "code_generation",
             prompts.GENERATOR,
             _json_context(
@@ -169,7 +218,13 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
 
     async def tester(state: AgentState) -> dict[str, Any]:
         await _emit(progress, state, "testing", "verifying", "Testing agent is preparing checks; static verification is running.")
-        test_plan = await model.generate(
+        test_plan = await _generate_with_progress(
+            model,
+            progress,
+            state,
+            "testing",
+            "verifying",
+            "Testing agent is still preparing checks.",
             "testing",
             prompts.TESTER,
             _json_context(
@@ -222,7 +277,13 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
             "blocking_quality_findings": blocking_findings,
             "relevant_candidate_files": candidate_by_path,
         }
-        bundle = await model.generate(
+        bundle = await _generate_with_progress(
+            model,
+            progress,
+            state,
+            "debugging",
+            "repairing",
+            "Debugging agent is still addressing reported findings.",
             "debugging",
             prompts.DEBUGGER,
             _json_context(context),
@@ -238,7 +299,13 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
 
     async def quality(state: AgentState) -> dict[str, Any]:
         await _emit(progress, state, "code_quality", "quality_review", "Code quality agent is reviewing the candidate.")
-        response = await model.generate(
+        response = await _generate_with_progress(
+            model,
+            progress,
+            state,
+            "code_quality",
+            "quality_review",
+            "Code quality agent is still reviewing the candidate.",
             "code_quality",
             prompts.QUALITY,
             _json_context(

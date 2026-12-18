@@ -7,10 +7,12 @@ import logging
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Coroutine
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.graph import build_graph, resume_graph
@@ -119,9 +121,18 @@ def create_app(
             state["store"].update_run(run_id, "failed", run_state)
             await progress(run_id, "run", "failed", "Run time budget was exhausted.")
         except Exception as exc:
-            logger.error("Run %s failed (%s)", run_id, type(exc).__name__)
+            if isinstance(exc, ModelServiceError):
+                logger.error("Run %s failed (%s): %s", run_id, type(exc).__name__, exc)
+            elif isinstance(exc, ValueError):
+                logger.error("Run %s failed (ValueError): %s", run_id, exc)
+            else:
+                logger.error("Run %s failed (%s)", run_id, type(exc).__name__)
             current = state["store"].get_run(run_id)
             run_state = current["state"] if current else {}
+            failure_message = "Run failed. Check model connectivity or service diagnostics."
+            if isinstance(exc, (ModelServiceError, ValueError)):
+                failure_message = str(exc)
+                run_state["error_detail"] = failure_message
             run_state["error_category"] = (
                 "model_unavailable" if isinstance(exc, ModelServiceError) else "orchestration_error"
             )
@@ -130,7 +141,7 @@ def create_app(
                 run_id,
                 "run",
                 "failed",
-                "Run failed. Check model connectivity or service diagnostics.",
+                failure_message,
             )
         finally:
             state["tasks"].pop(run_id, None)
@@ -191,7 +202,15 @@ def create_app(
     )
     application.state.runtime = state
     application.state.settings = config
-
+    application.mount(
+        "/mock",
+        StaticFiles(
+            directory=Path(__file__).resolve().parent.parent / "static_mock",
+            html=True,
+        ),
+        name="agent-mock",
+    )
+    
     @application.get("/healthz")
     async def healthz(response: Response) -> dict[str, str]:
         if not state.get("graph"):

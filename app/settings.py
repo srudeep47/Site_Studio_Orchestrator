@@ -6,7 +6,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-load_dotenv()
+# Explicit path: find_dotenv() inspects the caller's stack and fails when the
+# caller is stdin (`python -`), so never rely on implicit discovery.
+load_dotenv(dotenv_path=Path(__file__).resolve().parent.parent / ".env")
 
 
 @dataclass(frozen=True)

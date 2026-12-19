@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Generator
 
+_TERMINAL_STATES = {"approved", "rejected", "failed", "cancelled"}
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -162,10 +164,11 @@ class RunStore:
                     encode_json(metadata or {}),
                 ),
             )
-            connection.execute(
-                "UPDATE runs SET status=?, updated_at=? WHERE run_id=?",
-                (state, now, run_id),
-            )
+            if state not in _TERMINAL_STATES:
+                connection.execute(
+                    "UPDATE runs SET status=?, updated_at=? WHERE run_id=?",
+                    (state, now, run_id),
+                )
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
@@ -184,6 +187,23 @@ class RunStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def list_runs(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT run_id, status, created_at, state_json FROM runs "
+                "ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "run_id": row["run_id"],
+                "status": row["status"],
+                "created_at": row["created_at"],
+                "state": json.loads(row["state_json"]),
+            }
+            for row in rows
+        ]
 
     def get_events(self, run_id: str, after: int = 0) -> list[dict[str, Any]]:
         with self._connect() as connection:

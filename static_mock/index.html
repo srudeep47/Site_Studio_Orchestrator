@@ -85,6 +85,7 @@
     .agent-card.active { border-color: #9580e8; background: #211e2c; }
     .agent-card.complete { border-color: #365447; }
     .agent-card.waiting { border-color: #65573c; background: #211f1a; }
+    .agent-card.failed { border-color: #674047; background: #261d21; }
     .agent-top { display: flex; align-items: center; justify-content: space-between; gap: 5px; }
     .agent-identity { display: flex; min-width: 0; align-items: center; gap: 7px; }
     .agent-icon { width: 23px; height: 23px; flex: 0 0 23px; border-radius: 7px; display: grid; place-items: center; color: #c8baff; background: #302b43; font-size: 11px; font-weight: 700; }
@@ -93,6 +94,7 @@
     .agent-card.active .agent-status { color: var(--purple); }
     .agent-card.complete .agent-status { color: var(--green); }
     .agent-card.waiting .agent-status { color: var(--amber); }
+    .agent-card.failed .agent-status { color: var(--red); }
     .agent-description { margin: 9px 0 0 30px; color: #858994; font-size: 10px; line-height: 1.4; }
     .current-action { display: flex; flex-wrap: wrap; gap: 5px 12px; margin: 10px 2px 0; color: #b7b9c3; font-size: 10px; line-height: 1.5; }
     .current-action strong { color: #ded9f0; font-weight: 650; }
@@ -133,6 +135,14 @@
     .file-button { display: block; width: 100%; overflow: hidden; padding: 8px 7px; border: 0; border-radius: 5px; color: #aeb0bb; background: transparent; font: 10px ui-monospace, SFMono-Regular, Consolas, monospace; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
     .file-button:hover, .file-button.selected { color: #dfd7ff; background: #292536; }
     .file-content { min-width: 0; overflow: auto; margin: 0; padding: 14px; color: #d2cdef; font: 10px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 4; white-space: pre; }
+    .live-preview-view { display: grid; grid-template-rows: auto minmax(0, 1fr); height: 460px; overflow: hidden; background: #13141a; }
+    .preview-status { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 12px; border-bottom: 1px solid var(--line); color: #a9abb5; font-size: 10px; }
+    .preview-status span:first-child { flex: 1; }
+    .preview-status a, .preview-status button { color: #cfc4ff; font-size: 10px; }
+    .preview-status button { padding: 4px 8px; border: 1px solid #574145; border-radius: 5px; color: #eaa4aa; background: #302326; }
+    .preview-empty { display: grid; place-items: center; padding: 20px; color: #858994; font-size: 11px; line-height: 1.55; text-align: center; }
+    .preview-frame-wrap { min-height: 0; background: #fff; }
+    .preview-frame-wrap iframe { display: block; width: 100%; height: 100%; border: 0; }
     .preview-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 38px; padding: 0 13px; border-top: 1px solid var(--line); color: #858994; font-size: 10px; }
     .file-indicator { display: flex; align-items: center; gap: 6px; }
     .file-indicator span:first-child { color: #b6a2ff; }
@@ -183,7 +193,7 @@
       .right-column { grid-row: 1; }
       .activity-panel { min-height: 0; }
       .activity-list { max-height: 175px; }
-      .plan-view, .file-browser { height: 390px; }
+      .plan-view, .file-browser, .live-preview-view { height: 390px; }
     }
     @media (max-width: 420px) {
       .agent-flow { gap: 7px; }
@@ -284,10 +294,11 @@
           <div class="tabs" role="tablist" aria-label="Agent output">
             <button type="button" class="tab-button selected" id="plan-tab" role="tab" aria-controls="plan-view" aria-selected="true">Plan &amp; checks</button>
             <button type="button" class="tab-button" id="files-tab" role="tab" aria-controls="files-view" aria-selected="false">Generated files</button>
+            <button type="button" class="tab-button" id="preview-tab" role="tab" aria-controls="preview-view" aria-selected="false">Live preview</button>
           </div>
         </div>
         <div id="plan-view" class="plan-view" role="tabpanel" aria-labelledby="plan-tab">
-          <div class="plan-empty" id="plan-empty"><div><strong>Real agent outputs will appear here</strong>Run a prompt to inspect the model's architecture plan, static verification checks, and quality findings.</div></div>
+          <div class="plan-empty" id="plan-empty"><div><strong>Real agent outputs will appear here</strong>Run a prompt to inspect the model's architecture plan, verification checks, and quality findings.</div></div>
           <div id="plan-content" class="plan-content" hidden></div>
         </div>
         <div id="files-view" class="file-browser" role="tabpanel" aria-labelledby="files-tab" hidden>
@@ -296,9 +307,22 @@
           </div>
           <pre id="file-content" class="file-content">Generated source will appear here as text. It will not be executed.</pre>
         </div>
+        <div id="preview-view" class="live-preview-view" role="tabpanel" aria-labelledby="preview-tab" hidden>
+          <div class="preview-status">
+            <span id="preview-status-text">Preview starts after verification and candidate review.</span>
+            <a id="preview-open" href="#" target="_blank" rel="noopener" hidden>Open in new tab</a>
+            <button type="button" id="preview-start">Start preview</button>
+            <button type="button" id="preview-stop" hidden>Stop preview</button>
+          </div>
+          <div id="preview-empty" class="preview-empty">The generated Vue app and FastAPI service will run in an isolated Daytona sandbox. Preview data uses a disposable SQLite database.</div>
+          <div id="preview-frame-wrap" class="preview-frame-wrap" hidden>
+            <iframe id="preview-frame" title="Generated website preview"></iframe>
+          </div>
+        </div>
         <div class="preview-footer">
           <span class="file-indicator"><span>◇</span><span id="file-count">No generated files yet</span></span>
-          <span id="preview-note">Generated source is not executed</span>
+          <span id="preview-note">Generated source runs in an isolated sandbox, never on this host</span>
+          <button type="button" class="quiet-button" id="download-zip" hidden>Download ZIP</button>
         </div>
       </section>
 
@@ -333,7 +357,7 @@
           </div>
         </section>
 
-        <div class="notice"><strong>Safe output view.</strong> Generated file contents are displayed as text only. This orchestrator does not build or execute model output; live website preview requires a separate isolated runner.</div>
+        <div class="notice"><strong>Safe output view.</strong> Generated source is displayed as text on the host. The live preview runs in a separate Daytona sandbox; stop it explicitly when finished.</div>
       </aside>
     </section>
   </main>

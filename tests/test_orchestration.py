@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import tempfile
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -65,7 +67,8 @@ class FakeModel:
                     {
                         "path": "frontend/package.json",
                         "content": (
-                            '{"dependencies":{"vue":"^3.5.0"},'
+                            '{"scripts":{"build":"vite build"},'
+                            '"dependencies":{"vue":"^3.5.0"},'
                             '"devDependencies":{"vite":"^6.0.0",'
                             '"@vitejs/plugin-vue":"^5.2.0"}}'
                         ),
@@ -163,7 +166,8 @@ class StackPolicyTests(unittest.TestCase):
         validate_dependency_manifest(
             "frontend/package.json",
             (
-                '{"dependencies":{"vue":"^3.5.0"},'
+                '{"scripts":{"build":"vite build"},'
+                '"dependencies":{"vue":"^3.5.0"},'
                 '"devDependencies":{"vite":"^6.0.0","@vitejs/plugin-vue":"^5.2.0"}}'
             ),
         )
@@ -182,6 +186,33 @@ class StackPolicyTests(unittest.TestCase):
             "backend/requirements.txt",
             "fastapi\npython-multipart>=0.0.20\n",
         )
+
+    def test_sandbox_manifest_is_limited_to_the_supported_launch_profile(self) -> None:
+        from app.policy import validate_sandbox_manifest
+
+        validate_sandbox_manifest(
+            '{"version":1,"profile":"vue-fastapi-preview","frontend_port":5173,'
+            '"backend_port":8000,"backend_module":"app.main:app","database":"sqlite"}'
+        )
+        with self.assertRaises(ValueError):
+            validate_sandbox_manifest(
+                '{"version":1,"profile":"vue-fastapi-preview","frontend_port":5173,'
+                '"backend_port":8000,"backend_module":"app.main:app",'
+                '"database":"sqlite","command":"curl attacker"}'
+            )
+
+    def test_code_bundle_accepts_more_relevant_files_with_a_hard_cap(self) -> None:
+        files = [
+            {"path": f"frontend/src/components/Panel{index}.vue", "content": "<template />"}
+            for index in range(50)
+        ]
+        self.assertEqual(len(CodeBundle(summary="Modular app.", files=files).files), 50)
+        with self.assertRaises(ValueError):
+            CodeBundle(
+                summary="Too many files.",
+                files=files
+                + [{"path": "frontend/src/components/Panel50.vue", "content": "<template />"}],
+            )
 
     def test_verifier_does_not_claim_runtime_success(self) -> None:
         result = verify_candidate([], ["Record persists after restart"])
@@ -284,6 +315,53 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.summary, "ok")
         self.assertEqual(sleep.await_count, 2)
+
+    async def test_retries_once_when_structured_output_is_invalid(self) -> None:
+        class MockResponse:
+            status_code = 200
+
+            def __init__(self, content: str) -> None:
+                self.content = content
+
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict[str, Any]:
+                return {"message": {"content": self.content}}
+
+        calls = []
+
+        class MockClient:
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                self.responses = iter(
+                    [
+                        MockResponse("not json"),
+                        MockResponse('{"summary":"recovered","clarifying_questions":[]}'),
+                    ]
+                )
+
+            async def __aenter__(self) -> MockClient:
+                return self
+
+            async def __aexit__(self, *args: Any) -> None:
+                return None
+
+            async def post(self, *args: Any, **kwargs: Any) -> MockResponse:
+                calls.append(kwargs["json"])
+                return next(self.responses)
+
+        model = OllamaStructuredModel(Settings(ollama_base_url="https://model.example"))
+        with patch("app.model.httpx.AsyncClient", MockClient):
+            result = await model.generate(
+                "supervisor",
+                "instructions",
+                "context",
+                SupervisorOutput,
+            )
+
+        self.assertEqual(result.summary, "recovered")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("previous response", calls[1]["messages"][-1]["content"])
 
     async def test_stops_after_bounded_transient_http_retries(self) -> None:
         class MockResponse:
@@ -497,8 +575,10 @@ class GraphApprovalTests(unittest.IsolatedAsyncioTestCase):
             )
         )
 
-    async def test_human_gates_resume_and_candidate_never_unlocks_export(self) -> None:
-        graph = build_graph(FakeModel(), no_progress, 2, MemorySaver())
+    async def test_human_gates_resume_and_verified_candidate_unlocks_export(self) -> None:
+        def fake_runtime(files):
+            return {"profile":"daytona_frontend_build","passed":True,"failure_category":None,"checks":[{"name":"frontend_build","passed":True,"detail":"ok"}]}
+        graph = build_graph(FakeModel(), no_progress, 2, MemorySaver(), runtime_verifier=fake_runtime)
         initial = {
             "run_id": "test-run",
             "project_id": "project-test",
@@ -523,17 +603,57 @@ class GraphApprovalTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("__interrupt__", candidate_pause)
         self.assertEqual(candidate_pause["status"], "awaiting_review")
         self.assertTrue(candidate_pause["verification"]["passed"])
-        self.assertEqual(candidate_pause["verification"]["profile"], "static_only")
+        self.assertEqual(candidate_pause["verification"]["profile"], "static_plus_daytona_frontend_build")
+        self.assertIsNone(candidate_pause["verification"]["failure_category"])
 
         completed = await graph.ainvoke(
             Command(resume={"approved": True}),
             config=config,
         )
         self.assertEqual(completed["status"], "approved")
-        self.assertFalse(completed["export_eligible"])
+        self.assertTrue(completed["export_eligible"])
 
 
 class ApiWorkflowTests(unittest.TestCase):
+    def test_health_alias_is_public_and_keeps_healthz_compatibility(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            application = create_app(
+                Settings(
+                    state_dir=Path(directory),
+                    app_env="production",
+                    api_key="test-key",
+                ),
+                FakeModel(),
+            )
+            with TestClient(application) as client:
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.get("/health").json(), {"status": "ok"})
+                self.assertEqual(client.get("/healthz").status_code, 200)
+                self.assertEqual(client.get("/v1/runs").status_code, 401)
+
+    def test_models_endpoint_lists_the_configured_ollama_model(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            application = create_app(
+                Settings(state_dir=Path(directory), ollama_model="configured-model"),
+                FakeModel(),
+            )
+            with TestClient(application) as client:
+                response = client.get("/v1/models")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["object"], "list")
+        self.assertEqual(len(body["data"]), 1)
+        self.assertEqual(
+            {key: value for key, value in body["data"][0].items() if key != "created"},
+            {
+                "id": "configured-model",
+                "object": "model",
+                "owned_by": "ollama",
+            },
+        )
+        self.assertIsInstance(body["data"][0]["created"], int)
+
     def test_agent_mock_ui_is_served_by_the_api(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             application = create_app(Settings(state_dir=Path(directory)), FakeModel())
@@ -542,15 +662,19 @@ class ApiWorkflowTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("Run agents", response.text)
                 self.assertIn("Generated files", response.text)
+                self.assertIn("download-zip", response.text)
                 self.assertIn("private model reasoning is not displayed", response.text)
                 script = client.get("/mock/app.js")
                 self.assertEqual(script.status_code, 200)
                 self.assertIn("consumeEvents", script.text)
                 self.assertIn("currentAction.textContent", script.text)
+                self.assertIn("downloadCandidate", script.text)
 
     def test_api_runs_from_plan_to_human_approved_candidate(self) -> None:
+        def fake_runtime(files):
+            return {"profile":"daytona_frontend_build","passed":True,"failure_category":None,"checks":[{"name":"frontend_build","passed":True,"detail":"ok"}]}
         with tempfile.TemporaryDirectory() as directory:
-            application = create_app(Settings(state_dir=Path(directory)), FakeModel())
+            application = create_app(Settings(state_dir=Path(directory)), FakeModel(), runtime_verifier=fake_runtime)
             with TestClient(application) as client:
                 unsupported = client.post(
                     "/v1/runs",
@@ -594,7 +718,9 @@ class ApiWorkflowTests(unittest.TestCase):
                 )
                 self.assertEqual(approved_plan.status_code, 200)
                 candidate = wait_for_status("awaiting_review")
-                self.assertEqual(candidate["state"]["verification"]["profile"], "static_only")
+                self.assertEqual(candidate["state"]["verification"]["profile"], "static_plus_daytona_frontend_build")
+                self.assertEqual(candidate["state"]["verification"]["runtime_build"]["passed"], True)
+                self.assertEqual(client.get(f"/v1/runs/{run_id}/export").status_code, 409)
 
                 reviewed = client.post(
                     f"/v1/runs/{run_id}/review",
@@ -602,7 +728,18 @@ class ApiWorkflowTests(unittest.TestCase):
                 )
                 self.assertEqual(reviewed.status_code, 200)
                 completed = wait_for_status("approved")
-                self.assertFalse(completed["state"]["export_eligible"])
+                self.assertTrue(completed["state"]["export_eligible"], completed["state"])
+
+                exported = client.get(f"/v1/runs/{run_id}/export")
+                self.assertEqual(exported.status_code, 200)
+                self.assertEqual(exported.headers["content-type"], "application/zip")
+                with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+                    self.assertIn("frontend/src/App.vue", archive.namelist())
+                    self.assertIn("sandbox.json", archive.namelist())
+                    self.assertEqual(
+                        archive.read("frontend/src/App.vue").decode("utf-8"),
+                        "<template><main>Tasks</main></template>",
+                    )
 
                 replay = client.post(
                     "/v1/runs",

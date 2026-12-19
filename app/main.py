@@ -2,22 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import io
 import json
 import logging
+import re
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncGenerator, AsyncIterator, Callable, Coroutine
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app.graph import build_graph, resume_graph
 from app.model import ModelServiceError, OllamaStructuredModel
-from app.policy import unsupported_stack_message, unsupported_stack_requested
+from app.policy import (
+    unsupported_stack_message,
+    unsupported_stack_requested,
+    validate_candidate_paths,
+)
+from app.preview import PreviewManager
 from app.schemas import (
     CandidateReviewBody,
     PlanApprovalBody,
@@ -40,11 +48,18 @@ def create_app(
     settings: Settings | None = None,
     model: Any | None = None,
     store: RunStore | None = None,
+    runtime_verifier: Any | None = None,
+    preview_manager: Any | None = None,
 ) -> FastAPI:
     config = settings or Settings()
     state: dict[str, Any] = {"tasks": {}}
 
-    async def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    async def verify_api_key(
+        request: Request,
+        x_api_key: str | None = Header(default=None),
+    ) -> None:
+        if request.url.path in {"/health", "/healthz"}:
+            return
         if config.api_key and not hmac.compare_digest(x_api_key or "", config.api_key):
             raise HTTPException(status_code=401, detail="Invalid or missing API key")
 
@@ -103,20 +118,29 @@ def create_app(
                 )
             result = _plain_state(result)
             run_status = result.get("status", "failed")
-            state["store"].update_run(run_id, run_status, result)
             if run_status not in {"awaiting_plan", "awaiting_review"} | _TERMINAL_STATES:
+                result["status"] = "failed"
+                result["error_category"] = "unexpected_graph_state"
+                state["store"].update_run(run_id, "failed", result)
                 await progress(
                     run_id,
                     "run",
                     "failed",
                     "Run ended in an unexpected state and was stopped.",
                 )
+            else:
+                state["store"].update_run(run_id, run_status, result)
         except asyncio.CancelledError:
+            current = state["store"].get_run(run_id)
+            run_state = current["state"] if current else {}
+            run_state["status"] = "cancelled"
+            state["store"].update_run(run_id, "cancelled", run_state)
             await progress(run_id, "run", "cancelled", "Run cancellation was requested.")
             raise
         except TimeoutError:
             current = state["store"].get_run(run_id)
             run_state = current["state"] if current else {}
+            run_state["status"] = "failed"
             run_state["error_category"] = "run_time_budget_exhausted"
             state["store"].update_run(run_id, "failed", run_state)
             await progress(run_id, "run", "failed", "Run time budget was exhausted.")
@@ -130,6 +154,7 @@ def create_app(
             current = state["store"].get_run(run_id)
             run_state = current["state"] if current else {}
             failure_message = "Run failed. Check model connectivity or service diagnostics."
+            run_state["status"] = "failed"
             if isinstance(exc, (ModelServiceError, ValueError)):
                 failure_message = str(exc)
                 run_state["error_detail"] = failure_message
@@ -173,14 +198,18 @@ def create_app(
             raise RuntimeError("API_KEY is required when APP_ENV=production")
         active_store = store or RunStore(config.database_path)
         active_model = model or OllamaStructuredModel(config)
+        state["preview_manager"] = preview_manager or PreviewManager()
         async with AsyncSqliteSaver.from_conn_string(str(config.checkpoint_path)) as checkpointer:
             state["store"] = active_store
-            state["graph"] = build_graph(
-                active_model,
-                progress,
-                config.max_repairs,
-                checkpointer,
-            )
+            graph_kwargs = {
+                "model": active_model,
+                "progress": progress,
+                "max_repairs": config.max_repairs,
+                "checkpointer": checkpointer,
+            }
+            if runtime_verifier is not None:
+                graph_kwargs["runtime_verifier"] = runtime_verifier
+            state["graph"] = build_graph(**graph_kwargs)
             for recoverable in active_store.recoverable_runs():
                 run_id = recoverable["run_id"]
                 state["tasks"][run_id] = asyncio.create_task(
@@ -211,12 +240,27 @@ def create_app(
         name="agent-mock",
     )
     
-    @application.get("/healthz")
+    @application.get("/health", name="health")
+    @application.get("/healthz", include_in_schema=False)
     async def healthz(response: Response) -> dict[str, str]:
         if not state.get("graph"):
             response.status_code = 503
             return {"status": "starting"}
         return {"status": "ok"}
+
+    @application.get("/v1/models")
+    async def list_models() -> dict[str, Any]:
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": config.ollama_model,
+                    "object": "model",
+                    "created": int(datetime.now(timezone.utc).timestamp()),
+                    "owned_by": "ollama",
+                }
+            ],
+        }
 
     @application.post("/v1/runs", response_model=RunAcceptedResponse, status_code=202)
     async def create_run(
@@ -258,6 +302,11 @@ def create_app(
                     lambda: execute_initial(actual_run_id, initial_state),
                 )
             except HTTPException:
+                current = state["store"].get_run(actual_run_id)
+                run_state = current["state"] if current else initial_state
+                run_state["status"] = "failed"
+                run_state["error_category"] = "run_capacity_full"
+                state["store"].update_run(actual_run_id, "failed", run_state)
                 await progress(
                     actual_run_id,
                     "run",
@@ -271,6 +320,23 @@ def create_app(
             status=current["status"] if current else "queued",
             idempotent_replay=replay,
         )
+
+    @application.get("/v1/runs")
+    async def list_runs(limit: int = 10) -> list[dict[str, Any]]:
+        return [
+            {
+                "run_id": item["run_id"],
+                "status": item["status"],
+                "created_at": item["created_at"],
+                "verification_passed": bool(
+                    (item["state"].get("verification") or {}).get("passed")
+                ),
+                "preview_status": (item["state"].get("preview") or {}).get(
+                    "status", "not_started"
+                ),
+            }
+            for item in state["store"].list_runs(limit)
+        ]
 
     @application.get("/v1/runs/{run_id}")
     async def get_run(run_id: str) -> dict[str, Any]:
@@ -288,6 +354,137 @@ def create_app(
         if result is None:
             raise HTTPException(status_code=404, detail="Run not found")
         return result
+
+    @application.get("/v1/runs/{run_id}/export")
+    async def export_candidate(run_id: str) -> Response:
+        run = state["store"].get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        run_state = run["state"]
+        if (
+            run["status"] != "approved"
+            or not run_state.get("export_eligible")
+            or not (run_state.get("verification") or {}).get("passed")
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="ZIP export is available only after verification and candidate approval",
+            )
+
+        files = run_state.get("candidate") or []
+        if not files:
+            raise HTTPException(status_code=409, detail="No candidate files are available to export")
+        try:
+            validate_candidate_paths([file["path"] for file in files])
+            if any(not isinstance(file.get("content"), str) for file in files):
+                raise ValueError("Candidate file content must be text")
+            archive_buffer = io.BytesIO()
+            with zipfile.ZipFile(
+                archive_buffer,
+                mode="w",
+                compression=zipfile.ZIP_DEFLATED,
+            ) as archive:
+                for file in files:
+                    archive.writestr(file["path"], file["content"])
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.error("Export rejected for run %s (%s)", run_id, type(exc).__name__)
+            raise HTTPException(status_code=409, detail="Candidate files failed export validation") from exc
+
+        filename_run_id = re.sub(r"[^A-Za-z0-9._-]", "_", run_id)[:80]
+        return Response(
+            content=archive_buffer.getvalue(),
+            media_type="application/zip",
+            headers={
+                "Content-Disposition": f'attachment; filename="site-studio-{filename_run_id}.zip"'
+            },
+        )
+
+    @application.post("/v1/runs/{run_id}/preview")
+    async def start_preview(run_id: str) -> dict[str, Any]:
+        run = state["store"].get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        if run["status"] not in {"awaiting_review", "approved"}:
+            raise HTTPException(status_code=409, detail="Preview is available after verification and candidate review")
+        run_state = run["state"]
+        if not (run_state.get("verification") or {}).get("passed"):
+            raise HTTPException(status_code=409, detail="Preview requires a passing verification result")
+        files = run_state.get("candidate", [])
+        if not files:
+            raise HTTPException(status_code=409, detail="No candidate files are available for preview")
+        current = run_state.get("preview") or {}
+        if current.get("status") != "running":
+            try:
+                metadata = await asyncio.to_thread(
+                    state["preview_manager"].start,
+                    run_id,
+                    files,
+                    current.get("sandbox_id"),
+                )
+            except Exception as exc:
+                logger.error("Preview start failed for run %s (%s)", run_id, type(exc).__name__)
+                raise HTTPException(status_code=502, detail=f"Could not start preview: {exc}") from exc
+            run_state = dict(run_state)
+            run_state["preview"] = metadata
+            state["store"].update_run(run_id, run["status"], run_state)
+            # Keep the orchestration status unchanged; preview lifecycle events
+            # are informational and must not move a run out of review.
+            await progress(
+                run_id,
+                "preview",
+                run["status"],
+                "Live preview is available in the Preview tab.",
+                {"port": metadata["port"]},
+            )
+        return state["store"].get_run(run_id)["state"]["preview"]
+
+    @application.get("/v1/runs/{run_id}/preview")
+    async def get_preview(run_id: str) -> dict[str, Any]:
+        run = state["store"].get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        return run["state"].get("preview") or {"status": "not_started"}
+
+    @application.get("/v1/runs/{run_id}/preview/frame")
+    async def preview_frame(run_id: str) -> RedirectResponse:
+        run = state["store"].get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        preview = run["state"].get("preview") or {}
+        if preview.get("status") != "running":
+            raise HTTPException(status_code=409, detail="Preview has not been started")
+        try:
+            url = await asyncio.to_thread(state["preview_manager"].signed_url, run_id)
+        except KeyError:
+            # The service restarted; reattach to the persisted sandbox.
+            metadata = await asyncio.to_thread(
+                state["preview_manager"].start,
+                run_id,
+                run["state"].get("candidate", []),
+                preview.get("sandbox_id"),
+            )
+            run_state = dict(run["state"])
+            run_state["preview"] = metadata
+            state["store"].update_run(run_id, run["status"], run_state)
+            url = await asyncio.to_thread(state["preview_manager"].signed_url, run_id)
+        return RedirectResponse(url, status_code=307)
+
+    @application.post("/v1/runs/{run_id}/preview/stop")
+    async def stop_preview(run_id: str) -> dict[str, str]:
+        run = state["store"].get_run(run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        await asyncio.to_thread(state["preview_manager"].stop, run_id)
+        run_state = dict(run["state"])
+        run_state["preview"] = {"status": "stopped"}
+        state["store"].update_run(run_id, run["status"], run_state)
+        await progress(
+            run_id,
+            "preview",
+            run["status"],
+            "Live preview sandbox was deleted.",
+        )
+        return {"run_id": run_id, "status": "stopped"}
 
     @application.get("/v1/runs/{run_id}/events")
     async def run_events(
@@ -351,6 +548,9 @@ def create_app(
         if task and not task.done():
             task.cancel()
         else:
+            run_state = dict(run["state"])
+            run_state["status"] = "cancelled"
+            state["store"].update_run(run_id, "cancelled", run_state)
             await progress(run_id, "run", "cancelled", "Run cancellation was requested.")
         return {"run_id": run_id, "status": "cancelling"}
 

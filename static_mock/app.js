@@ -25,6 +25,16 @@ const planTab = document.getElementById("plan-tab");
 const filesTab = document.getElementById("files-tab");
 const planView = document.getElementById("plan-view");
 const filesView = document.getElementById("files-view");
+const previewTab = document.getElementById("preview-tab");
+const previewView = document.getElementById("preview-view");
+const previewStatusText = document.getElementById("preview-status-text");
+const previewEmpty = document.getElementById("preview-empty");
+const previewFrameWrap = document.getElementById("preview-frame-wrap");
+const previewFrame = document.getElementById("preview-frame");
+const previewOpen = document.getElementById("preview-open");
+const previewStart = document.getElementById("preview-start");
+const previewStop = document.getElementById("preview-stop");
+const downloadZip = document.getElementById("download-zip");
 
 const terminalStates = new Set(["approved", "rejected", "failed", "cancelled"]);
 let activeRunId = null;
@@ -33,6 +43,7 @@ let selectedFilePath = null;
 let startedAt = 0;
 let clockTimer = null;
 let eventTotal = 0;
+const previewRequestedFor = new Set();
 
 function requestHeaders(jsonBody) {
   const headers = {};
@@ -40,6 +51,33 @@ function requestHeaders(jsonBody) {
   if (apiKey) headers["X-API-Key"] = apiKey;
   if (jsonBody) headers["Content-Type"] = "application/json";
   return headers;
+}
+
+async function downloadCandidate() {
+  if (!activeRunId) return;
+  downloadZip.disabled = true;
+  try {
+    const response = await fetch(
+      "/v1/runs/" + encodeURIComponent(activeRunId) + "/export",
+      { headers: requestHeaders(false) }
+    );
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.detail || "ZIP export failed with HTTP " + response.status + ".");
+    }
+    const archive = await response.blob();
+    const objectUrl = URL.createObjectURL(archive);
+    const link = document.createElement("a");
+    link.href = objectUrl;
+    link.download = "site-studio-" + activeRunId.replace(/[^A-Za-z0-9._-]/g, "_") + ".zip";
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  } catch (error) {
+    setRunStatus("Download error", "error");
+    addActivity({ message: error.message, timestamp: new Date().toISOString() });
+  } finally {
+    downloadZip.disabled = false;
+  }
 }
 
 async function requestJson(path, options) {
@@ -56,7 +94,9 @@ async function requestJson(path, options) {
   }
   if (!response.ok) {
     const detail = body && body.detail;
-    throw new Error(typeof detail === "string" ? detail : "Request failed with HTTP " + response.status + ".");
+    const error = new Error(typeof detail === "string" ? detail : "Request failed with HTTP " + response.status + ".");
+    error.status = response.status;
+    throw error;
   }
   return body;
 }
@@ -69,17 +109,27 @@ function setRunStatus(label, kind) {
 function setAgent(name, status) {
   const card = document.querySelector('[data-agent="' + name + '"]');
   if (!card) return;
-  card.classList.remove("active", "complete", "waiting");
+  card.classList.remove("active", "complete", "waiting", "failed");
   if (status === "Working") card.classList.add("active");
   if (status === "Done") card.classList.add("complete");
   if (status === "Waiting") card.classList.add("waiting");
+  if (status === "Failed") card.classList.add("failed");
   card.querySelector(".agent-status").textContent = status;
 }
 
 function resetAgents() {
   document.querySelectorAll(".agent-card").forEach((card) => {
-    card.classList.remove("active", "complete", "waiting");
+    card.classList.remove("active", "complete", "waiting", "failed");
     card.querySelector(".agent-status").textContent = "Queued";
+  });
+}
+
+function finishAgents(status) {
+  document.querySelectorAll(".agent-card").forEach((card) => {
+    const name = card.dataset.agent;
+    const current = card.querySelector(".agent-status").textContent;
+    if (current === "Working") setAgent(name, status === "failed" ? "Failed" : "Stopped");
+    else if (current === "Queued" || current === "Waiting") setAgent(name, "Skipped");
   });
 }
 
@@ -219,7 +269,8 @@ function renderPlan(state) {
 
 function renderVerification(state) {
   if (state.verification) {
-    const verification = card("Static verification · " + (state.verification.passed ? "passed" : "issues found"));
+    const verification = card("Verification · " + (state.verification.passed ? "passed" : "issues found"));
+    if (state.verification.failure_category) textParagraph(verification, "Failure category: " + state.verification.failure_category);
     const list = document.createElement("div");
     list.className = "check-list";
     (state.verification.checks || []).forEach((check) => {
@@ -230,6 +281,7 @@ function renderVerification(state) {
     });
     verification.append(list);
     if (state.verification.warning) textParagraph(verification, state.verification.warning);
+    (state.verification.agent_warnings || []).forEach((warning) => textParagraph(verification, warning));
     planContent.append(verification);
 
     if (Array.isArray(state.verification.acceptance_checks) && state.verification.acceptance_checks.length) {
@@ -255,6 +307,7 @@ function renderVerification(state) {
     } else {
       textParagraph(quality, "No findings reported.");
     }
+    if (state.quality_review.warning) textParagraph(quality, state.quality_review.warning);
     planContent.append(quality);
   }
 }
@@ -298,6 +351,91 @@ function renderFiles(candidate) {
   selectFile(selected.path, selected.content || "");
 }
 
+function previewFramePath(runId) {
+  return "/v1/runs/" + encodeURIComponent(runId) + "/preview/frame";
+}
+
+function renderPreview(run) {
+  const preview = (run.state && run.state.preview) || { status: "not_started" };
+  const running = preview.status === "running" && Boolean(run.run_id);
+  previewEmpty.hidden = running;
+  previewFrameWrap.hidden = !running;
+  previewOpen.hidden = !running;
+  previewStart.hidden = running;
+  previewStop.hidden = !running;
+
+  if (running) {
+    previewStatusText.textContent =
+      "Live Vite preview on port " + (preview.port || 5173) + " · FastAPI on port 8000.";
+    previewOpen.href = previewFramePath(run.run_id);
+    if (previewFrame.dataset.runId !== run.run_id) {
+      previewFrame.src = previewFramePath(run.run_id);
+      previewFrame.dataset.runId = run.run_id;
+    }
+  } else {
+    previewStatusText.textContent = preview.status === "starting"
+      ? "Starting the isolated preview sandbox…"
+      : (preview.status === "stopped"
+        ? "Preview sandbox was stopped."
+        : "Preview starts after verification and candidate review.");
+    if (previewFrame.dataset.runId) {
+      previewFrame.removeAttribute("src");
+      previewFrame.dataset.runId = "";
+    }
+  }
+}
+
+async function startPreview() {
+  if (!activeRunId) {
+    previewStatusText.textContent = "Start or load a run before starting a preview.";
+    return;
+  }
+  previewStart.disabled = true;
+  previewStatusText.textContent = "Starting the isolated preview sandbox…";
+  try {
+    await requestJson("/v1/runs/" + encodeURIComponent(activeRunId) + "/preview", { method: "POST" });
+    await refreshRun(activeRunId);
+  } catch (error) {
+    previewStatusText.textContent = "Preview unavailable: " + error.message;
+  } finally {
+    previewStart.disabled = false;
+  }
+}
+
+async function maybeStartPreview(run) {
+  if (!run.run_id || run.run_id !== activeRunId) return;
+  if (!["awaiting_review", "approved"].includes(run.status)) return;
+  const verification = (run.state && run.state.verification) || {};
+  if (!verification.passed) return;
+  const preview = (run.state && run.state.preview) || {};
+  if (preview.status === "running" || previewRequestedFor.has(run.run_id)) return;
+
+  previewRequestedFor.add(run.run_id);
+  try {
+    await requestJson("/v1/runs/" + encodeURIComponent(run.run_id) + "/preview", { method: "POST" });
+    await refreshRun(run.run_id);
+  } catch (error) {
+    // A 409 is permanent for this run state; keep the marker so repeated
+    // progress refreshes do not spam the preview endpoint.
+    if (error.status !== 409) previewRequestedFor.delete(run.run_id);
+    previewStatusText.textContent = "Preview unavailable: " + error.message;
+  }
+}
+
+async function stopPreview() {
+  if (!activeRunId) return;
+  previewStop.disabled = true;
+  try {
+    await requestJson("/v1/runs/" + encodeURIComponent(activeRunId) + "/preview/stop", { method: "POST" });
+    previewRequestedFor.delete(activeRunId);
+    await refreshRun(activeRunId);
+  } catch (error) {
+    previewStatusText.textContent = "Could not stop preview: " + error.message;
+  } finally {
+    previewStop.disabled = false;
+  }
+}
+
 function renderRun(run) {
   const state = run.state || {};
   const status = run.status || state.status || "queued";
@@ -309,17 +447,25 @@ function renderRun(run) {
 
   renderPlan(state);
   renderVerification(state);
+  renderPreview(run);
+  void maybeStartPreview(run);
   const candidate = Array.isArray(state.candidate) ? state.candidate : [];
   renderFiles(candidate);
+  downloadZip.hidden = !state.export_eligible;
   planGate.classList.toggle("visible", status === "awaiting_plan");
   reviewGate.classList.toggle("visible", status === "awaiting_review");
   if (state.verification) {
     const checkCount = (state.verification.checks || []).length;
     const passedCount = (state.verification.checks || []).filter((check) => check.passed).length;
+    const runtime = state.verification.runtime_build;
+    const runtimeText = runtime && runtime.passed === true
+      ? "Daytona build and backend tests passed."
+      : (runtime && runtime.passed === false ? "Daytona build or backend tests failed." : "Runtime build was not run.");
     candidateSummary.textContent =
-      passedCount + " of " + checkCount + " static checks passed. Runtime build was not run. Review files and checks before deciding.";
+      passedCount + " of " + checkCount + " checks passed. " + runtimeText + " Review files and checks before deciding.";
   }
   if (terminalStates.has(status)) {
+    finishAgents(status);
     runActive = false;
     setRequestState(false);
     window.clearInterval(clockTimer);
@@ -354,6 +500,11 @@ function updateAgentFromEvent(event) {
     const debuggerStatus = document.querySelector('[data-agent="debugging"] .agent-status').textContent;
     if (state === "quality_review" && debuggerStatus === "Queued") setAgent("debugging", "Skipped");
   }
+  if (stage === "testing" && state === "failed") {
+    setAgent("testing", "Failed");
+    setAgent("debugging", "Skipped");
+    setAgent("code_quality", "Skipped");
+  }
   if (stage === "debugging") {
     setAgent("testing", "Done");
     setAgent("debugging", "Working");
@@ -361,10 +512,11 @@ function updateAgentFromEvent(event) {
   if (stage === "code_quality") {
     setAgent("debugging", "Done");
     setAgent("testing", "Done");
-    setAgent("code_quality", "Working");
+    setAgent("code_quality", state === "quality_review" ? "Done" : "Working");
   }
-  if (stage === "human_review" && state === "awaiting_review") setAgent("code_quality", "Waiting");
-  if (stage === "human_review" && ["approved", "rejected"].includes(state)) setAgent("code_quality", "Done");
+  if (stage === "human_review" && ["awaiting_review", "approved", "rejected"].includes(state)) {
+    setAgent("code_quality", "Done");
+  }
 
   if (stage === "plan_approval" && state === "awaiting_plan") setRunStatus("Waiting for plan approval", "waiting");
   else if (stage === "human_review" && state === "awaiting_review") setRunStatus("Waiting for candidate review", "waiting");
@@ -423,7 +575,10 @@ async function consumeEvents(runId) {
         if (event) {
           after = Math.max(after, Number(event.sequence) || 0);
           await handleProgress(event);
-          if (terminalStates.has(event.state)) {
+          if (
+            terminalStates.has(event.state) &&
+            !(event.stage === "testing" && event.state === "failed")
+          ) {
             terminalEvent = true;
             runActive = false;
             break;
@@ -452,6 +607,9 @@ function resetOutputs() {
   planContent.replaceChildren();
   planGate.classList.remove("visible");
   reviewGate.classList.remove("visible");
+  previewRequestedFor.clear();
+  previewFrame.removeAttribute("src");
+  previewFrame.dataset.runId = "";
   selectedFilePath = null;
   renderFiles([]);
   resetActivity();
@@ -589,14 +747,62 @@ document.querySelectorAll("[data-reject]").forEach((button) => {
 
 function selectTab(selected) {
   const showingFiles = selected === "files";
-  filesTab.classList.toggle("selected", showingFiles);
-  filesTab.setAttribute("aria-selected", String(showingFiles));
-  planTab.classList.toggle("selected", !showingFiles);
-  planTab.setAttribute("aria-selected", String(!showingFiles));
-  filesView.hidden = !showingFiles;
-  planView.hidden = showingFiles;
+  const showingPreview = selected === "preview";
+  for (const [tab, view, active] of [
+    [planTab, planView, !showingFiles && !showingPreview],
+    [filesTab, filesView, showingFiles],
+    [previewTab, previewView, showingPreview]
+  ]) {
+    tab.classList.toggle("selected", active);
+    tab.setAttribute("aria-selected", String(active));
+    view.hidden = !active;
+  }
 }
 filesTab.addEventListener("click", () => selectTab("files"));
 planTab.addEventListener("click", () => selectTab("plan"));
+previewTab.addEventListener("click", () => selectTab("preview"));
+previewStart.addEventListener("click", startPreview);
+previewStop.addEventListener("click", stopPreview);
+downloadZip.addEventListener("click", downloadCandidate);
 apiKeyInput.addEventListener("change", checkApi);
+
+async function loadRun(runId) {
+  activeRunId = runId;
+  runActive = false;
+  previewRequestedFor.clear();
+  selectTab("preview");
+  await refreshRun(runId);
+}
+
+async function loadLatestPreviewableRun() {
+  const runs = await requestJson("/v1/runs?limit=20");
+  const previewable = runs.find((run) =>
+    run.preview_status === "running" ||
+    (run.verification_passed && ["awaiting_review", "approved"].includes(run.status))
+  );
+  if (!previewable) return false;
+  await loadRun(previewable.run_id);
+  return true;
+}
+
+async function loadRunFromQuery() {
+  const runId = new URLSearchParams(window.location.search).get("run_id");
+  if (runId) {
+    try {
+      await loadRun(runId);
+    } catch (error) {
+      previewStatusText.textContent = "Could not load run " + runId + ": " + error.message;
+    }
+    return;
+  }
+  try {
+    if (!(await loadLatestPreviewableRun())) {
+      previewStatusText.textContent = "Run agents or load a run to see a live preview.";
+    }
+  } catch (error) {
+    previewStatusText.textContent = "Could not load the latest run: " + error.message;
+  }
+}
+
 checkApi();
+void loadRunFromQuery();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from pathlib import PurePosixPath
 
@@ -15,7 +16,7 @@ _UNSUPPORTED_STACKS = re.compile(
 )
 _NEGATION = re.compile(r"\b(?:not|avoid|without|instead of|rather than|excluding)\s*$", re.I)
 _ALLOWED_ROOTS = ("frontend/", "backend/", "tests/")
-_ALLOWED_ROOT_FILES = {"README.md"}
+_ALLOWED_ROOT_FILES = {"README.md", "sandbox.json"}
 _ALLOWED_NPM_DEPENDENCIES = {
     "vue",
     "vite",
@@ -63,15 +64,99 @@ def validate_candidate_paths(paths: list[str]) -> None:
         raise ValueError("Candidate contains duplicate normalized paths")
 
 
+def validate_sandbox_manifest(content: str) -> None:
+    """Accept only the fixed, command-free launch profile supported by preview."""
+
+    try:
+        manifest = json.loads(content)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"sandbox.json must contain valid JSON: {exc.msg}") from exc
+
+    expected = {
+        "version": 1,
+        "profile": "vue-fastapi-preview",
+        "frontend_port": 5173,
+        "backend_port": 8000,
+        "backend_module": "app.main:app",
+        "database": "sqlite",
+    }
+    if not isinstance(manifest, dict) or set(manifest) != set(expected):
+        raise ValueError(
+            "sandbox.json must declare the supported Vue + FastAPI SQLite preview profile"
+        )
+    if (
+        type(manifest["version"]) is not int
+        or manifest["version"] != expected["version"]
+        or any(
+            manifest[key] != value
+            for key, value in expected.items()
+            if key != "version"
+        )
+    ):
+        raise ValueError(
+            "sandbox.json must declare the supported Vue + FastAPI SQLite preview profile"
+        )
+
+
 def validate_dependency_manifest(path: str, content: str) -> None:
     normalized = validate_patch_path(path)
     if normalized == "frontend/package.json":
         import json
 
-        manifest = json.loads(content)
+        try:
+            manifest = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"{normalized} must contain valid JSON: {exc.msg}"
+            ) from exc
+
+        scripts = manifest.get("scripts", {})
+
+        if not isinstance(scripts, dict):
+            raise ValueError("package.json scripts must be an object")
+
+        if scripts.get("build") != "vite build":
+            raise ValueError(
+                "Frontend build script must be exactly 'vite build'"
+            )
+
+        unexpected_scripts = set(scripts) - {"build"}
+
+        if unexpected_scripts:
+            raise ValueError(
+                "Unapproved npm scripts: "
+                + ", ".join(sorted(unexpected_scripts))
+            )
+
         dependencies = set(manifest.get("dependencies", {})) | set(
             manifest.get("devDependencies", {})
         )
+
+        allowed_version_pattern = re.compile(
+            r"^(?:\^|~)?\d+\.\d+\.\d+$"
+        )
+
+        for section_name in ("dependencies", "devDependencies"):
+            section = manifest.get(section_name, {})
+
+            if not isinstance(section, dict):
+                raise ValueError(
+                    f"{section_name} must be a JSON object"
+                )
+
+            for package, version in section.items():
+                if not isinstance(version, str):
+                    raise ValueError(
+                        f"Invalid version for {package}"
+                    )
+
+                if not allowed_version_pattern.fullmatch(version):
+                    raise ValueError(
+                        f"Unapproved dependency version: "
+                        f"{package}@{version}"
+                    )
+
+
         unexpected = dependencies - _ALLOWED_NPM_DEPENDENCIES
         if unexpected:
             raise ValueError(

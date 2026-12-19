@@ -2,7 +2,7 @@
 
 A standalone FastAPI orchestration service for the Site Studio capstone. It coordinates six
 specialized LangGraph agents and uses the locally hosted Ollama model through its HTTP API. The
-supported generated-app target is fixed to **React + FastAPI + PostgreSQL** (the stack selected
+supported generated-app target is fixed to **Vue.js + FastAPI + PostgreSQL** (the stack selected
 from the problem-statement/stack clarification). Requests that explicitly ask for another framework
 are rejected before a model call.
 
@@ -22,6 +22,7 @@ application, export UI, or isolated build service.
   limit is sent to Ollama.
 - Idempotent `POST /v1/runs` requests. Reusing a key with a different body returns HTTP 409.
 - Explicit supported-stack gate, patch-path validation, dependency allowlists, and bounded patch sizes.
+- The Python dependency allowlist includes `python-multipart` for FastAPI form and file-upload routes.
 - SQLite persistence for run state, idempotency records, and sanitized progress events.
 - Live progress heartbeats keep the UI current during long model calls. The UI shows task status and
   actions, not private model reasoning or raw generated tokens.
@@ -32,7 +33,7 @@ application, export UI, or isolated build service.
 Generated code is treated as untrusted text. The orchestration service does **not** run generated
 shell commands, install generated dependencies, launch a generated app, or access a generated
 database. The testing node performs static checks only (required files, approved dependencies,
-authorized paths, React manifest, and Python syntax); it labels runtime and persistence checks as
+authorized paths, Vue manifest, and Python syntax); it labels runtime and persistence checks as
 `not_run`. The manual browser checklist is a plan, not evidence that a browser test passed.
 
 An accepted candidate is **not export eligible**. Before claiming a passing build or enabling export,
@@ -47,8 +48,9 @@ integration, and a production deployment are separate integration tasks.
 
 ## Model setup
 
-1. Install and start Ollama locally, then confirm `qwen3.5:9b` is available.
-2. The defaults are `OLLAMA_BASE_URL=http://localhost:11434` and `OLLAMA_MODEL=qwen3.5:9b`.
+1. Install and start Ollama locally, then confirm `qwen2.5-coder:7b` is available.
+2. All six agents share the configurable `OLLAMA_MODEL`; the default is `qwen2.5-coder:7b`.
+   The default server is `OLLAMA_BASE_URL=http://localhost:11434`.
    Override them in `.env` only if your local Ollama server uses a different address or model.
 3. This adapter calls Ollama's `/api/chat` endpoint and requests schema-constrained JSON. It does
    not set `num_predict`, so generation is not capped by an application token limit.

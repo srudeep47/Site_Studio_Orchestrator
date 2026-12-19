@@ -9,7 +9,9 @@ from app.policy import validate_candidate_paths, validate_dependency_manifest
 _REQUIRED_FILES = {
     "frontend/package.json",
     "frontend/index.html",
-    "frontend/src/main.jsx",
+    "frontend/vite.config.js",
+    "frontend/src/main.js",
+    "frontend/src/App.vue",
     "backend/requirements.txt",
     "backend/app/main.py",
     "backend/app/schemas.py",
@@ -76,15 +78,15 @@ def verify_candidate(files: list[dict[str, Any]], acceptance_checks: list[str]) 
             **package.get("dependencies", {}),
             **package.get("devDependencies", {}),
         }
-        has_react = "react" in dependencies and "react-dom" in dependencies
+        has_vue = "vue" in dependencies
     except json.JSONDecodeError:
-        has_react = False
+        has_vue = False
     record(
-        "react_target",
-        has_react,
-        "React and React DOM are declared."
-        if has_react
-        else "frontend/package.json must declare react and react-dom.",
+        "vue_target",
+        has_vue,
+        "Vue.js is declared."
+        if has_vue
+        else "frontend/package.json must declare vue.",
     )
 
     result = all(check["passed"] for check in checks)

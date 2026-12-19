@@ -4,9 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SUPPORTED_STACK = "react-fastapi-postgres"
+SUPPORTED_STACK = "vue-fastapi-postgres"
 UNSUPPORTED_STACK_MESSAGE = (
-    "I can currently generate projects using a React frontend and a FastAPI backend "
+    "I can currently generate projects using a Vue.js frontend and a FastAPI backend "
     "with PostgreSQL. Please submit a request for that stack."
 )
 

@@ -196,7 +196,7 @@ def create_app(
     application = FastAPI(
         title="Site Studio Agent Orchestrator",
         version="0.1.0",
-        description="Bounded six-agent orchestration for React + FastAPI prototypes.",
+        description="Bounded six-agent orchestration for Vue.js + FastAPI prototypes.",
         lifespan=lifespan,
         dependencies=[Depends(verify_api_key)],
     )

@@ -65,14 +65,26 @@ class FakeModel:
                     {
                         "path": "frontend/package.json",
                         "content": (
-                            '{"dependencies":{"react":"^19.0.0","react-dom":"^19.0.0"},'
-                            '"devDependencies":{"vite":"^6.0.0"}}'
+                            '{"dependencies":{"vue":"^3.5.0"},'
+                            '"devDependencies":{"vite":"^6.0.0",'
+                            '"@vitejs/plugin-vue":"^5.2.0"}}'
                         ),
                     },
-                    {"path": "frontend/index.html", "content": "<div id='root'></div>"},
                     {
-                        "path": "frontend/src/main.jsx",
-                        "content": "import React from 'react';",
+                        "path": "frontend/index.html",
+                        "content": "<div id='app'></div><script type='module' src='/src/main.js'></script>",
+                    },
+                    {
+                        "path": "frontend/vite.config.js",
+                        "content": "import vue from '@vitejs/plugin-vue';",
+                    },
+                    {
+                        "path": "frontend/src/main.js",
+                        "content": "import { createApp } from 'vue'; import App from './App.vue';",
+                    },
+                    {
+                        "path": "frontend/src/App.vue",
+                        "content": "<template><main>Tasks</main></template>",
                     },
                     {"path": "backend/requirements.txt", "content": "fastapi>=0.115\n"},
                     {
@@ -136,10 +148,25 @@ class StackPolicyTests(unittest.TestCase):
     def test_rejects_an_explicit_unsupported_framework(self) -> None:
         self.assertTrue(unsupported_stack_requested("Build this with Next.js on the backend"))
         self.assertTrue(unsupported_stack_requested("Use Django for the API"))
+        self.assertTrue(unsupported_stack_requested("Build this with React"))
 
     def test_allows_supported_stack_and_negative_comparison(self) -> None:
-        self.assertFalse(unsupported_stack_requested("Build a React and FastAPI expense tracker"))
+        self.assertFalse(unsupported_stack_requested("Build a Vue.js and FastAPI expense tracker"))
         self.assertFalse(unsupported_stack_requested("Use FastAPI, not Django"))
+
+    def test_rejects_react_and_allows_vue_dependencies(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_dependency_manifest(
+                "frontend/package.json",
+                '{"dependencies":{"react":"^19.0.0","react-dom":"^19.0.0"}}',
+            )
+        validate_dependency_manifest(
+            "frontend/package.json",
+            (
+                '{"dependencies":{"vue":"^3.5.0"},'
+                '"devDependencies":{"vite":"^6.0.0","@vitejs/plugin-vue":"^5.2.0"}}'
+            ),
+        )
 
     def test_rejects_traversal_and_unapproved_dependencies(self) -> None:
         with self.assertRaises(ValueError):
@@ -149,6 +176,12 @@ class StackPolicyTests(unittest.TestCase):
                 "backend/requirements.txt",
                 "fastapi\nrequests\n",
             )
+
+    def test_allows_python_multipart_for_fastapi_forms_and_uploads(self) -> None:
+        validate_dependency_manifest(
+            "backend/requirements.txt",
+            "fastapi\npython-multipart>=0.0.20\n",
+        )
 
     def test_verifier_does_not_claim_runtime_success(self) -> None:
         result = verify_candidate([], ["Record persists after restart"])
@@ -471,7 +504,7 @@ class GraphApprovalTests(unittest.IsolatedAsyncioTestCase):
             "project_id": "project-test",
             "base_revision": "rev-1",
             "prompt": "Build a personal task tracker with create and list actions.",
-            "stack": "react-fastapi-postgres",
+            "stack": "vue-fastapi-postgres",
             "repair_count": 0,
             "plan_approved": False,
             "review_approved": False,
@@ -529,7 +562,7 @@ class ApiWorkflowTests(unittest.TestCase):
                     },
                 )
                 self.assertEqual(unsupported.status_code, 422)
-                self.assertIn("React frontend", unsupported.json()["detail"])
+                self.assertIn("Vue.js frontend", unsupported.json()["detail"])
 
                 created = client.post(
                     "/v1/runs",

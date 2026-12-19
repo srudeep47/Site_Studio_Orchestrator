@@ -218,6 +218,10 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
 
     async def tester(state: AgentState) -> dict[str, Any]:
         await _emit(progress, state, "testing", "verifying", "Testing agent is preparing checks; static verification is running.")
+        verification = verify_candidate(
+            state.get("candidate", []),
+            state["plan"]["acceptance_checks"],
+        )
         test_plan = await _generate_with_progress(
             model,
             progress,
@@ -229,15 +233,15 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
             prompts.TESTER,
             _json_context(
                 {
-                    "acceptance_checks": state["plan"]["acceptance_checks"],
-                    "contract": state["plan"],
+                    "failed_static_checks": [
+                        check for check in verification["checks"] if not check["passed"]
+                    ],
+                    "candidate_paths": [
+                        file["path"] for file in state.get("candidate", [])
+                    ],
                 }
             ),
             TestAgentOutput,
-        )
-        verification = verify_candidate(
-            state.get("candidate", []),
-            state["plan"]["acceptance_checks"],
         )
         await _emit(
             progress,
@@ -271,11 +275,36 @@ def build_graph(model: Any, progress: ProgressCallback, max_repairs: int, checkp
             finding for finding in state.get("quality_review", {}).get("findings", [])
             if finding["severity"] == "blocking"
         ]
+        relevant_paths = {
+            finding["path"]
+            for finding in blocking_findings
+            if finding.get("path") in candidate_by_path
+        }
+        for check in failed_checks:
+            check_name = check["name"]
+            if check_name.startswith("dependencies:"):
+                relevant_paths.add(check_name.split(":", 1)[1])
+            elif check_name == "vue_target":
+                relevant_paths.update(
+                    {
+                        "frontend/package.json",
+                        "frontend/vite.config.js",
+                        "frontend/src/main.js",
+                        "frontend/src/App.vue",
+                    }
+                )
+            else:
+                relevant_paths.update(
+                    path for path in candidate_by_path if path in str(check)
+                )
         context = {
-            "approved_contract": state["plan"],
             "failed_static_checks": failed_checks,
             "blocking_quality_findings": blocking_findings,
-            "relevant_candidate_files": candidate_by_path,
+            "relevant_candidate_files": {
+                path: candidate_by_path[path]
+                for path in sorted(relevant_paths)
+                if path in candidate_by_path
+            },
         }
         bundle = await _generate_with_progress(
             model,

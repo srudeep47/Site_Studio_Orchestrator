@@ -7,7 +7,7 @@ from app.schemas import UNSUPPORTED_STACK_MESSAGE
 
 _UNSUPPORTED_STACKS = re.compile(
     r"\b("
-    r"next(?:\.js)?|express(?:\.js)?|node(?:\.js)?|django|flask|angular|vue(?:\.js)?|"
+    r"react(?:\.js)?|next(?:\.js)?|express(?:\.js)?|node(?:\.js)?|django|flask|angular|"
     r"svelte(?:kit)?|rails|spring(?:\s+boot)?|asp\.net|laravel|nest(?:\.js)?|"
     r"ruby\s+on\s+rails|phoenix"
     r")\b",
@@ -17,16 +17,13 @@ _NEGATION = re.compile(r"\b(?:not|avoid|without|instead of|rather than|excluding
 _ALLOWED_ROOTS = ("frontend/", "backend/", "tests/")
 _ALLOWED_ROOT_FILES = {"README.md"}
 _ALLOWED_NPM_DEPENDENCIES = {
-    "react",
-    "react-dom",
+    "vue",
     "vite",
-    "typescript",
-    "@types/react",
-    "@types/react-dom",
-    "@vitejs/plugin-react",
+    "@vitejs/plugin-vue",
 }
 _ALLOWED_PYTHON_DEPENDENCIES = {
     "fastapi",
+    "python-multipart",
     "uvicorn",
     "pydantic",
     "sqlalchemy",
